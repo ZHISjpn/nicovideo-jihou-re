@@ -16,8 +16,12 @@
 
 ## 動作環境
 
-- Firefox 115 以上（Firefox Developer Edition で動作確認）
+- **Firefox** 115 以上（動作確認済み: Firefox Developer Edition、Firefox 153.9.0 ESR［Windows 11］）
+- **Chromium 系ブラウザ**（Chrome・Edge・Brave・Vivaldi など。Chromium 110 以上、Manifest V3）（動作確認済み: Google Chrome 159［Windows 11］で、時報の再生）
+- **モバイル版ブラウザは非推奨**です。導入すると、非推奨である旨の警告画面を表示します（Android 17 の Firefox Nightly 164.0a1 と Vivaldi 8.3 で、警告画面の表示を確認済みです。時報などの機能の動作確認は、モバイルでは行っていません）
 - 視聴ページ（`https://www.nicovideo.jp/watch/…`）で動作します
+
+Firefox 版と Chromium 版は**同じバージョン番号**で扱い、配布物も**両方**用意します（`jihou-lite-firefox-<ver>.xpi` と `jihou-lite-chromium-<ver>.zip`）。
 
 ## インストール
 
@@ -32,11 +36,55 @@ Firefox を閉じると消えます。コードや設定を変えたあとは「
 
 署名のないアドオンを入れるには、Firefox Developer Edition などで `about:config` の `xpinstall.signatures.required` を `false` にする必要があります。
 
-1. 次のファイル・フォルダを **zip の最上階層に** まとめる（フォルダごと圧縮しない）
-   `manifest.json` / `background.js` / `content.js` / `account.js` / `schedule.js` / `icons/` / `media/`
-2. 拡張子を `.xpi` に変更する
-3. `about:addons` → 歯車 → 「ファイルからアドオンをインストール…」で選ぶ
-4. 入れ替えたあとは、Firefox を一度再起動する
+1. `jihou-lite-firefox-<ver>.xpi` を用意する（下記の「ビルド」で作れます）
+2. `about:addons` → 歯車 → 「ファイルからアドオンをインストール…」で選ぶ
+3. 入れ替えたあとは、Firefox を一度再起動する
+
+### Chromium 系ブラウザ（Chrome・Edge・Brave など）
+
+Chromium 版は Manifest V3 の**別パッケージ**です（バージョン番号は Firefox 版と同じです）。
+
+1. `jihou-lite-chromium-<ver>.zip` を、任意のフォルダに**展開**する（`manifest.json` が直下に来ること）
+2. `chrome://extensions`（Edge は `edge://extensions`）を開く
+3. 右上の「デベロッパー モード」をオンにする
+4. 「パッケージ化されていない拡張機能を読み込む」で、展開したフォルダを選ぶ
+
+- ストアを使わず、フォルダを読み込む方式です。展開したフォルダは、削除・移動しないでください。
+- ブラウザによっては、起動のたびに「デベロッパー モードの拡張機能を無効にしますか？」と表示されます。
+- 設定や動画を変えたときは、フォルダ内のファイルを書き換えて、拡張機能の一覧で「更新」（再読み込み）してください。
+- リポジトリ直下の `manifest.json` は Firefox 用です。Chromium では、直接読み込まず、`dist/chromium/`（ビルドで作成）か、zip を展開したフォルダを使ってください。
+- Google Chrome 159（Windows 11）で、時報の再生を確認済みです。
+
+### モバイル版ブラウザ（非推奨）
+
+Android などのモバイル版ブラウザへの導入は、**非推奨**です。導入すると、非推奨である旨を示す警告画面を一度だけ表示します（アカウントページの設定パネルにも、同じ注意を表示します）。
+
+- タブが裏に回る・画面が消灯するなどで、時報が鳴らない、遅れることがあります。
+- パソコン向けの画面を前提にした作りのため、表示が崩れたり、動かなかったりすることがあります。
+- 警告画面の表示は確認済みですが、時報などの機能の動作確認は行っておらず、動作の保証や対応は行いません。
+
+### ビルド（Firefox 版・Chromium 版のパッケージを作る）
+
+Python 3 があれば、次の1コマンドで両方を作れます（標準ライブラリのみ）。
+
+```
+python3 build.py
+```
+
+`dist/` に、`jihou-lite-firefox-<ver>.xpi`、`jihou-lite-chromium-<ver>.zip`、それぞれの展開済みフォルダ（`dist/firefox/`、`dist/chromium/`）ができます。`manifest.json`（Firefox）と `manifest.chromium.json`（Chromium）のバージョンが違うと、ビルドを中止します。
+
+```
+python3 build.py --only firefox     # Firefox 版だけ作る（--only chromium で Chromium 版だけ）
+python3 build.py --strict           # 警告があればビルドを中止する
+python3 build.py --clean            # dist/ を削除する
+```
+
+ビルドの前に、次を検査します。
+
+- **エラー（ビルド中止）**: マニフェストが参照するファイル（`icons/` のアイコンなど）が足りない／`icons/`・`media/` フォルダが無い／バージョンが一致しない
+- **警告**: `schedule.js` に書いた時報動画が `media/` に無い／`icons/` が空／同梱するテキストに使わない方針の語が含まれている
+
+`icons/` と `media/` は、利用者が用意するフォルダです（リポジトリには含みません）。アイコンの名前は、マニフェストの `icons` に合わせて `icon-48.png`・`icon-64.png`・`icon-96.png` にしてください。
 
 ## 使い方
 
@@ -89,8 +137,11 @@ document.dispatchEvent(new Event("jihou:event"))  // schedule.js の1番目の�
 
 ```
 .
-├─ manifest.json   拡張機能の定義（Manifest V2）
-├─ background.js   ニュース／お知らせのフィード取得
+├─ manifest.json            Firefox 版の定義（Manifest V2）
+├─ manifest.chromium.json   Chromium 版の定義（Manifest V3）
+├─ background.js   フィード取得、モバイル警告の表示（Firefox・Chromium 共通）
+├─ warning.html    モバイル版での導入時に表示する警告画面（warning.js は閉じるボタン）
+├─ build.py        両ブラウザ用パッケージのビルドスクリプト
 ├─ content.js      視聴ページでの表示・動作の本体
 ├─ account.js      アカウントページの設定パネル（時報のON/OFF）
 ├─ schedule.js     時報スケジュール・イベントの設定
@@ -101,7 +152,7 @@ document.dispatchEvent(new Event("jihou:event"))  // schedule.js の1番目の�
 
 ## 権限とプライバシー
 
-- 通信先は、ニュースとお知らせのフィード（`news.nicovideo.jp` / `blog.nicovideo.jp`）の**読み取りのみ**です。
+- 通信先は、ニュースとお知らせのフィード（`news.nicovideo.jp` / `blog.nicovideo.jp`）の**読み取りのみ**です。Firefox 版と Chromium 版で、要求する権限は同じです。
 - ログイン情報、視聴履歴、コメント、アカウント情報などは、読み取ったり送信したりしません。
 - 設定（時報のON/OFF、スキップした項目）は、ブラウザ内（`storage.local`）にだけ保存されます。
 

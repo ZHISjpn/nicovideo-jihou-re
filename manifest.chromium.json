@@ -1,0 +1,54 @@
+{
+  "manifest_version": 3,
+  "name": "時報 Lite",
+  "version": "0.7.0",
+  "description": "ニコニコ動画の視聴ページで、0時・2時の時報とニュース／お知らせ（マーキーエリア風）をクライアント上で簡易再現します。時報のON/OFFはアカウントページで切り替えられます。",
+  "minimum_chrome_version": "110",
+  "icons": {
+    "48": "icons/icon-48.png",
+    "64": "icons/icon-64.png",
+    "96": "icons/icon-96.png"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://news.nicovideo.jp/*",
+    "https://blog.nicovideo.jp/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.nicovideo.jp/*"
+      ],
+      "js": [
+        "schedule.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://account.nicovideo.jp/my/account*"
+      ],
+      "js": [
+        "schedule.js",
+        "account.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "media/*"
+      ],
+      "matches": [
+        "https://www.nicovideo.jp/*"
+      ]
+    }
+  ]
+}

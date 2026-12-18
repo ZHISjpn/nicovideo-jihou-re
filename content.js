@@ -155,7 +155,10 @@
     if (hostEl.localName === "video") {
       real = hostEl;
     } else {
-      const root = hostEl.openOrClosedShadowRoot || hostEl.shadowRoot; // Firefox拡張は閉じたシャドウDOMも読める
+      // 閉じたシャドウDOMも読めるよう、ブラウザごとの拡張用APIを使う（Firefox: openOrClosedShadowRoot / Chromium: chrome.dom）
+      const root = hostEl.openOrClosedShadowRoot
+        || (api.dom && api.dom.openOrClosedShadowRoot ? api.dom.openOrClosedShadowRoot(hostEl) : null)
+        || hostEl.shadowRoot;
       real = root ? root.querySelector("video") : null;
     }
     if (!real) return null;
@@ -307,31 +310,38 @@
     pinMessage({ key: "event:" + e.id, title: e.message, link: e.messageUrl || e.url, label: null, once: true });
   }
 
+  // 裏のタブは、ブラウザがタイマーを間引く（Chromium系では、最大で1分に1回になることがある）。
+  // 遅れて確認されても取りこぼさないよう、裏のタブでは「発動できる幅」を広げる（前面のタブは10秒）。
+  const GRACE_VISIBLE_MS = 10 * 1000;
+  const GRACE_HIDDEN_MS = 70 * 1000;
+
   function checkSchedule() {
     if (!settingsLoaded) return;
     const now = new Date();
     const nowMs = now.getTime();
+    const grace = document.hidden ? GRACE_HIDDEN_MS : GRACE_VISIBLE_MS;
 
     // 1) イベント時報（優先。設定でOFFのときは出さず、定時の時報の邪魔もしない）
-    let eventThisMinute = false;
-    for (const e of (isEnabled("events") ? EVENTS : [])) {
-      if (sameMinute(new Date(e.atMs), now)) eventThisMinute = true;
+    const events = isEnabled("events") ? EVENTS : [];
+    for (const e of events) {
       const dt = nowMs - e.atMs;
-      if (dt >= 0 && dt < 10000 && !fired.has("ev:" + e.id)) {
+      if (dt >= 0 && dt < grace && !fired.has("ev:" + e.id)) {
         fired.set("ev:" + e.id, true);
         playJihou(e).then(() => showEventMessage(e)); // 時報が終わったらメッセージ
       }
     }
-    // 2) 定時の時報（同じ分にイベントがあれば出さない）
-    if (!eventThisMinute && now.getSeconds() < 10) {
-      for (const r of SCHEDULE) {
-        if (now.getHours() !== r.hour || now.getMinutes() !== r.minute) continue;
-        if (!isEnabled(r.id)) continue;
-        const key = now.toDateString() + r.id;
-        if (fired.get(r.id) === key) continue;
-        fired.set(r.id, key);
-        playJihou(r);
-      }
+
+    // 2) 定時の時報（同じ「分」にイベントがあれば出さない）
+    for (const r of SCHEDULE) {
+      if (!isEnabled(r.id)) continue;
+      const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), r.hour, r.minute, 0, 0);
+      const dt = nowMs - target.getTime();
+      if (dt < 0 || dt >= grace) continue;
+      if (events.some((e) => sameMinute(new Date(e.atMs), target))) continue;
+      const key = now.toDateString() + r.id;
+      if (fired.get(r.id) === key) continue;
+      fired.set(r.id, key);
+      playJihou(r);
     }
   }
   setInterval(checkSchedule, 500);
@@ -573,5 +583,8 @@
   }
   if (CONFIG.NEWS_ENABLED) initNews();
 
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) {
+    console.warn("[時報Lite] モバイル版ブラウザでの利用は非推奨です。時報が鳴らない、表示が崩れるなどの問題が起こる場合があります。");
+  }
   console.debug("[時報Lite] 読み込み完了");
 })();

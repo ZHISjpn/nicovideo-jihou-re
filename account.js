@@ -8,6 +8,7 @@
   const SETTINGS_KEY = "jihouEnabled"; // content.js と共通。{ "0000": true, "0200": false, "events": true }
   const SECTION_ID = "jihou-lite-settings";
   const SCHEDULE = globalThis.JIHOU_SCHEDULE || [];
+  const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent); // モバイル版は非推奨である旨を表示する
 
   // 切り替え項目: schedule.js の定時の時報（1件ごと）＋ イベント時報
   const pad = (n) => String(n).padStart(2, "0");
@@ -29,6 +30,7 @@
     #${SECTION_ID} .label { display: block; width: auto; flex: 1 1 auto; font-size: 1.3rem; }
     #${SECTION_ID} .status { display: block; width: auto; flex: 0 0 auto; padding-right: 2px; }
     #${SECTION_ID} .note { font-size: 1.1rem; color: #888; line-height: 1.5; }
+    #${SECTION_ID} .note.warn { color: #c0392b; font-weight: bold; }
     #${SECTION_ID} input[type=checkbox].toggle-button { height: 0; width: 0; visibility: hidden; position: absolute; }
     #${SECTION_ID} .toggle-switch {
       cursor: pointer; display: block; position: relative;
@@ -81,12 +83,16 @@
       { class: "item note" },
       "拡張機能「時報 Lite」の設定です。このブラウザの視聴ページにのみ反映され、視聴ページの再読み込みは不要です。"
     );
+    const mobileWarn = IS_MOBILE
+      ? [el("p", { class: "item note warn" },
+          "⚠ モバイル版ブラウザでの利用は非推奨です。時報が鳴らない、表示が崩れるなどの問題が起こる場合があります。")]
+      : [];
     return el(
       "section",
       { id: SECTION_ID, class: "docs" },
       el("style", {}, CSS),
       el("header", { class: "docs-header" }, el("h1", { class: "docs-header__title" }, "時報の表示設定")),
-      el("div", { class: "docs-body" }, ...rows, note)
+      el("div", { class: "docs-body" }, ...rows, note, ...mobileWarn)
     );
   }
 
