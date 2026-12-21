@@ -178,7 +178,7 @@ python3 build.py --clean            # dist/ を削除する（ビルドはしな
 
 ビルドの前に、次を検査します。
 
-- **エラー（ビルド中止）**：マニフェストが参照するファイル（アイコンなど）が足りない／`icons/`・`media/` フォルダが無い／`manifest.json`（Firefox）と `manifest.chromium.json`（Chromium）のバージョンが一致しない
+- **エラー（ビルド中止）**：同梱するファイル（`LICENSE.md` など）や、マニフェストが参照するファイル（アイコンなど）が足りない／`icons/`・`media/` フォルダが無い／`manifest.json`（Firefox）と `manifest.chromium.json`（Chromium）のバージョンが一致しない
 - **警告**：`schedule.js` に書いた時報動画が `media/` に無い／`icons/` が空／同梱するテキストに、使わない方針の語が含まれている（語そのものは表示せず、ファイル名と行番号だけを示します）
 
 バージョンを上げるときは、**2つのマニフェストを同じ番号に**してください。
@@ -559,7 +559,7 @@ document.dispatchEvent(new Event("jihou:zenza"))   // ZenzaWatch対応の診断�
 ├─ schedule.js      ★時報スケジュール・イベントの設定（ここを編集）
 ├─ build.py         両ブラウザ用パッケージのビルドスクリプト
 ├─ README.md        この文書
-├─ LICENSE.md       ライセンス（CC BY-NC-SA 4.0。株式会社ドワンゴ様は例外）
+├─ LICENSE.md       ライセンス（CC BY-NC-SA 4.0。株式会社ドワンゴ様は例外）。パッケージにも同梱
 ├─ .gitignore
 ├─ icons/           拡張機能のアイコン（48 / 64 / 96px）  ※利用者が用意
 ├─ media/           時報動画  ※利用者が用意
@@ -649,3 +649,5 @@ document.dispatchEvent(new Event("jihou:zenza"))   // ZenzaWatch対応の診断�
 - 改変したものを公開する場合は、同じライセンス（CC BY-NC-SA 4.0）で公開してください。
 - **例外として、株式会社ドワンゴ様は、この非営利・継承の条件の対象外です**（自由にご利用いただけます）。
 - `icons/` と `media/` の中身（利用者が用意するもの）は、このライセンスの対象外です。
+- ソフトウェアに CC ライセンスを使うことの注意（オープンソースのライセンスではないこと、特許・商標を許諾しないこと、など）は、[LICENSE.md](LICENSE.md) に書いてあります。
+- 配布するパッケージ（`.xpi`・`.zip`）には、`LICENSE.md` が自動で同梱されます。

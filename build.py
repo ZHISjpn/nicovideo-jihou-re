@@ -24,7 +24,7 @@ Firefox 版と Chromium 版は、同じバージョン番号で扱います。
 manifest.json（Firefox）と manifest.chromium.json（Chromium）の version が食い違うと、ビルドを中止します。
 
 ビルドの前に、次を検査します。
-  [エラー] マニフェストが参照するファイル（アイコン・スクリプトなど）が足りない
+  [エラー] 同梱するファイル（スクリプト・LICENSE.md など）や、マニフェストが参照するファイル（アイコンなど）が足りない
   [警告]   schedule.js の file: に書かれた時報動画が media/ に無い
   [警告]   icons/ が空
   [警告]   同梱するテキストファイルに、使わない方針の語（FORBIDDEN_WORDS）が含まれている
@@ -48,8 +48,9 @@ ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 LOG_DIR = ROOT / "build-logs"
 
-# 両ブラウザ共通で同梱するファイル／フォルダ（icons/ と media/ は利用者が用意する）
-FILES = ["background.js", "schedule.js", "content.js", "account.js", "warning.html", "warning.js"]
+# 両ブラウザ共通で同梱するファイル／フォルダ（icons/ と media/ は利用者が用意する）。
+# LICENSE.md は、配布物にライセンスを添えるため、必ず同梱する（無いとビルドできない）。
+FILES = ["background.js", "schedule.js", "content.js", "account.js", "warning.html", "warning.js", "LICENSE.md"]
 DIRS = ["icons", "media"]
 SKIP_NAMES = {".DS_Store", "Thumbs.db", ".gitkeep"}
 
