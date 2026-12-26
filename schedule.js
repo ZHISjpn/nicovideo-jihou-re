@@ -7,8 +7,11 @@
 // ---------- 定時の時報（毎日） ----------
 // label（省略可）: アカウントページのON/OFF設定に表示する名前。省略すると「0:00 の時報」のように自動で付きます。
 // ON/OFFは id ごとに保存されます。id を変えると、その時報のON/OFF設定は初期状態（ON）に戻ります。
+// premiumOnly（省略可）: true にすると、ニコニコプレミアム会員だけが、アカウントページでOFFにできます。
+//   一般会員は、その時報を解除できません（常にONです）。かつての時報の仕様に合わせて、0時に付けています。
+//   イベント時報は、この指定に関係なく、常にプレミアム会員だけがOFFにできます。
 globalThis.JIHOU_SCHEDULE = [
-  { id: "0000", hour: 0, minute: 0, file: "media/jihou0.mp4" },
+  { id: "0000", hour: 0, minute: 0, file: "media/jihou0.mp4", premiumOnly: true },
   { id: "0200", hour: 2, minute: 0, file: "media/jihou2.mp4" },
 ];
 

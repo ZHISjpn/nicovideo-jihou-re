@@ -39,16 +39,33 @@
   // ---------- ON/OFF設定 ----------
   // アカウントページ（account.js が出す設定パネル）で切り替える。storage.local に保存される。
   //   { "0000": true, "0200": false, "events": true }  … キーは schedule.js の id / "events"。未設定はON
+  // 会員種別（account.js が、アカウントページの「会員状態」を読んで保存する）:
+  //   { type: "premium" | "normal", checkedAt: 確認した時刻(ms) }
+  // プレミアム会員だけがOFFにできる項目（schedule.js で premiumOnly: true の時報と、イベント時報）は、
+  // 会員種別が「一般会員」と分かっている間は、保存されたOFFを無視して、常にONとして扱う。
+  // 会員種別をまだ確認できていないときは、保存された設定のとおりに動く。
   const SETTINGS_KEY = "jihouEnabled";
+  const MEMBERSHIP_KEY = "jihouMembership";
   let enabledMap = {};
+  let membershipType = null; // "premium" | "normal" | null（未確認）
   let settingsLoaded = false;
-  const isEnabled = (key) => enabledMap[key] !== false;
-  api.storage.local.get(SETTINGS_KEY)
-    .then((got) => { enabledMap = got[SETTINGS_KEY] || {}; })
+  const isPremiumOnly = (key) =>
+    key === "events" || (globalThis.JIHOU_SCHEDULE || []).some((r) => r.id === key && r.premiumOnly === true);
+  const isEnabled = (key) => (membershipType === "normal" && isPremiumOnly(key)) || enabledMap[key] !== false;
+  api.storage.local.get([SETTINGS_KEY, MEMBERSHIP_KEY])
+    .then((got) => {
+      enabledMap = got[SETTINGS_KEY] || {};
+      membershipType = (got[MEMBERSHIP_KEY] && got[MEMBERSHIP_KEY].type) || null;
+    })
     .catch(() => {})
     .then(() => { settingsLoaded = true; });
   api.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes[SETTINGS_KEY]) enabledMap = changes[SETTINGS_KEY].newValue || {};
+    if (area !== "local") return;
+    if (changes[SETTINGS_KEY]) enabledMap = changes[SETTINGS_KEY].newValue || {};
+    if (changes[MEMBERSHIP_KEY]) {
+      const v = changes[MEMBERSHIP_KEY].newValue;
+      membershipType = (v && v.type) || null;
+    }
   });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -358,6 +375,7 @@
     const z = findZenza();
     console.log("[時報Lite] ZenzaWatch診断", {
       設定ON: enabledMap.zenza === true,
+      会員種別: membershipType,
       ダイアログあり: !!dlg,
       開いている: !!(dlg && dlg.classList.contains("is-open")),
       動画を検出: !!z,

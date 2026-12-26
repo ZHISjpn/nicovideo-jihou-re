@@ -20,6 +20,10 @@
     うまくいかないときは、このログの中身をそのまま貼り付ければ、原因を調べられるようにしてあります。
     ログの中では、ホームフォルダのパスを「~」に置き換えます（ユーザー名が出ないようにするため）。
 
+パッケージ（.xpi / .zip）は、一時フォルダで組み立ててから作ります。展開済みフォルダ（dist/firefox/ など）は、
+そのあとで更新します。ブラウザで読み込んでいる、エクスプローラーで開いている、ウイルス対策ソフトが調べている、
+などで更新できないときは、警告を出して、そのまま続けます（パッケージは作られます）。
+
 Firefox 版と Chromium 版は、同じバージョン番号で扱います。
 manifest.json（Firefox）と manifest.chromium.json（Chromium）の version が食い違うと、ビルドを中止します。
 
@@ -35,10 +39,13 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import platform
 import re
 import shutil
+import stat
 import sys
+import tempfile
 import time
 import traceback
 import zipfile
@@ -223,11 +230,36 @@ def referenced_files(manifest):
     return refs
 
 
-def stage(target, spec, report):
-    """dist/<target>/ にファイル一式を組み立てる。"""
-    out = DIST / target
-    if out.exists():
-        shutil.rmtree(out)
+def _force_writable(func, path, _exc):
+    """削除に失敗したとき（読み取り専用の属性など）、属性を外して、もう一度試す。"""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def rmtree_robust(path, retries=5, delay=0.4):
+    """フォルダを削除する。Windows では、読み取り専用の属性や、ほかのアプリ（ブラウザ・エクスプローラー・
+    ウイルス対策ソフトなど）による一時的な使用中で、削除に失敗することがあるため、
+    属性を外し、少し待って、数回やり直す。それでも削除できなければ、最後のエラーを投げる。"""
+    path = Path(path)
+    last = None
+    for _ in range(retries):
+        try:
+            if not path.exists():
+                return
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=_force_writable)
+            else:
+                shutil.rmtree(path, onerror=_force_writable)
+            return
+        except OSError as e:
+            last = e
+            time.sleep(delay)
+    raise last
+
+
+def stage(target, spec, report, base):
+    """一時フォルダ base の中に、ファイル一式を組み立てる（dist/ の中身には依存しない）。"""
+    out = base / target
     out.mkdir(parents=True)
 
     shutil.copyfile(ROOT / spec["manifest"], out / "manifest.json")
@@ -295,13 +327,32 @@ def check(out, manifest, report):
 
 def pack(folder, archive):
     """folder の中身を zip にする（manifest.json が最上階層に来る。区切りは常に "/"）。"""
-    if archive.exists():
-        archive.unlink()
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in sorted(folder.rglob("*")):
-            if p.name in SKIP_NAMES or p.is_dir():
-                continue
-            z.write(p, p.relative_to(folder).as_posix())
+    try:
+        if archive.exists():
+            archive.unlink()
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+            for p in sorted(folder.rglob("*")):
+                if p.name in SKIP_NAMES or p.is_dir():
+                    continue
+                z.write(p, p.relative_to(folder).as_posix())
+    except PermissionError as e:
+        raise BuildError(f"{rel(archive)} を書き込めません。ブラウザやエクスプローラーなどで、開いたり、"
+                         f"読み込んだりしていないか、確認してください: {e}")
+
+
+def refresh_unpacked(src, dest):
+    """作ったファイル一式を、展開済みフォルダ dist/<ブラウザ>/ にコピーする。
+    更新できなくても、ビルドは失敗にしない（パッケージは、すでにできているため）。"""
+    try:
+        rmtree_robust(dest)
+        shutil.copytree(src, dest)
+        LOG.detail(f"  展開済みフォルダを更新: {rel(dest)}")
+    except OSError as e:
+        LOG.say(f"  [警告] 展開済みフォルダ {rel(dest)}/ を更新できませんでした（古い内容が残っている可能性があります）: {e}")
+        LOG.say("         ブラウザで読み込んでいる、エクスプローラーで開いている、ウイルス対策ソフトが調べている、")
+        LOG.say("         などの可能性があります。パッケージ（.xpi / .zip）は作成済みです。")
+        LOG.say("         展開済みフォルダが必要なときは、それらを閉じてから、もう一度実行してください。")
+        LOG.detail(traceback.format_exc())
 
 
 def sha256(path):
@@ -329,7 +380,11 @@ def run(args):
     """ビルド本体。成功なら 0、ビルドできなかったら 1 を返す。"""
     if args.clean:
         if DIST.exists():
-            shutil.rmtree(DIST)
+            try:
+                rmtree_robust(DIST)
+            except OSError as e:
+                raise BuildError("dist/ を削除できません。ブラウザやエクスプローラーなどで、開いたり、"
+                                 f"読み込んだりしていないか、確認してください: {e}")
             LOG.say("dist/ を削除しました")
         else:
             LOG.say("dist/ はありません")
@@ -358,27 +413,33 @@ def run(args):
     LOG.say(f"時報 Lite  バージョン {ver}")
     built = []
     failed = False
-    for t in targets:
-        spec = TARGETS[t]
-        report = Report()
-        LOG.detail("-" * 64)
-        LOG.detail(f"[{t}] 組み立てと検査")
-        out = stage(t, spec, report)
-        check(out, manifests[t], report)
+    tmp = Path(tempfile.mkdtemp(prefix="jihou-lite-build-"))  # 組み立て用の一時フォルダ（終わったら削除する）
+    LOG.detail(f"組み立て用の一時フォルダ: {tmp}")
+    try:
+        for t in targets:
+            spec = TARGETS[t]
+            report = Report()
+            LOG.detail("-" * 64)
+            LOG.detail(f"[{t}] 組み立てと検査")
+            out = stage(t, spec, report, tmp)
+            check(out, manifests[t], report)
 
-        LOG.say(f"\n[{t}]")
-        for w in report.warnings:
-            LOG.say(f"  [警告] {w}")
-        for e in report.errors:
-            LOG.say(f"  [エラー] {e}")
-        if report.errors or (args.strict and report.warnings):
-            failed = True
-            LOG.say("  -> このブラウザ用のパッケージは作りませんでした")
-            continue
-        archive = DIST / spec["archive"].format(ver=ver)
-        pack(out, archive)
-        log_archive(archive)
-        built.append(archive)
+            LOG.say(f"\n[{t}]")
+            for w in report.warnings:
+                LOG.say(f"  [警告] {w}")
+            for e in report.errors:
+                LOG.say(f"  [エラー] {e}")
+            if report.errors or (args.strict and report.warnings):
+                failed = True
+                LOG.say("  -> このブラウザ用のパッケージは作りませんでした")
+                continue
+            archive = DIST / spec["archive"].format(ver=ver)
+            pack(out, archive)
+            log_archive(archive)
+            built.append(archive)
+            refresh_unpacked(out, DIST / t)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
     LOG.say()
     if built:
