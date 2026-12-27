@@ -5,16 +5,27 @@
 // 会員種別による制限:
 //   0時の時報（schedule.js で premiumOnly: true）とイベント時報は、ニコニコプレミアム会員だけがOFFにできる。
 //   一般会員が解除しようとしたときは、ブラウザ標準のポップアップ（alert）で知らせる。
-//   会員種別は、このページの「会員状態」の表示（.membership--type）から判別して、ブラウザ内に保存する。
+//   会員種別は、このページの「会員状態」の表示（.membership--type）から判別する。
+//   保存はしない（Firefox のコンテナタブでは、コンテナごとに別のアカウントでログインでき、
+//   拡張機能のストレージは全コンテナで共通なため、保存すると、別のアカウントに効いてしまう）。
 (() => {
   "use strict";
 
   const api = typeof browser !== "undefined" ? browser : chrome;
-  const SETTINGS_KEY = "jihouEnabled";     // content.js と共通。{ "0000": true, "0200": false, "events": true }
-  const MEMBERSHIP_KEY = "jihouMembership"; // content.js と共通。{ type: "premium" | "normal", checkedAt: ms }
+  const SETTINGS_KEY = "jihouEnabled"; // content.js と共通。{ "0000": true, "0200": false, "events": true }
   const SECTION_ID = "jihou-lite-settings";
   const SCHEDULE = globalThis.JIHOU_SCHEDULE || [];
   const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent); // モバイル版は非推奨である旨を表示する
+
+  // 「プレミアム会員のみ解除可」を示すマーク（一般会員のとき、ロックされた項目の、スイッチの左に表示する）
+  const PREMIUM_BADGE =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" fill="none" viewBox="0 0 40 40">' +
+    '<path fill="#D9A300" fill-rule="evenodd" d="m40 40-20-6.45L0 40V1.29C0 .58.6 0 1.33 0h37.34C39.4 0 40 .58 40 1.29z" clip-rule="evenodd"></path>' +
+    '<path fill="#fff" fill-rule="evenodd" d="M22.14 15.77c1.55 0 3.47 0 3.47-2.49 0-2.58-1.79-2.58-3.47-2.58h-3.61c-.6 0-.8.15-.8.8v4.27zm-4.41 10.06c0 1.34-.65 2.04-2.18 2.04-1.34 0-2.22-.47-2.22-2.04V10.26c0-1.32 0-3.6 3.54-3.6h5.53c1.37 0 3.44.03 5.25 1.45A6.5 6.5 0 0 1 30 13.36c0 1.17-.28 3.57-2.33 5.07-1.62 1.22-3.28 1.37-5.3 1.37h-4.64z" clip-rule="evenodd"></path>' +
+    "</svg>";
+
+  // 一般会員が、解除しようとしたときのポップアップの文面（ブラウザ標準の alert）
+  const LOCK_MESSAGE = "「時報解除」を利用するにはニコニコプレミアム登録が必要です";
 
   // 切り替え項目: schedule.js の定時の時報（1件ごと）＋ イベント時報
   const pad = (n) => String(n).padStart(2, "0");
@@ -32,11 +43,10 @@
   const valueOf = (m, key) => (DEFAULT_OFF.has(key) ? m[key] === true : m[key] !== false);
 
   let map = {};          // 保存されているON/OFF
-  let membership = null; // "premium" | "normal" | null（未確認。未確認のときは、制限をかけない）
+  let membership = null; // このページの会員種別。"premium" | "normal" | null（読み取れない。そのときは、制限をかけない）
   let mounted = false;
   let mounting = false;
   const rowEls = [];     // { row, input, item }
-  let lockExplain = null;
 
   const isLocked = (row) => membership === "normal" && row.premiumOnly;
 
@@ -47,8 +57,9 @@
     #${SECTION_ID} .status { display: block; width: auto; flex: 0 0 auto; padding-right: 2px; }
     #${SECTION_ID} .note { font-size: 1.1rem; color: #888; line-height: 1.5; }
     #${SECTION_ID} .note.warn { color: #c0392b; font-weight: bold; }
-    #${SECTION_ID} .lock-note { display: none; margin-left: 0.6em; font-size: 1.0rem; font-weight: normal; color: #888; }
-    #${SECTION_ID} .item.is-locked .lock-note { display: inline; }
+    #${SECTION_ID} .lock-badge { display: none; margin-left: 0.6em; vertical-align: middle; width: 18px; height: 18px; }
+    #${SECTION_ID} .lock-badge svg { display: block; width: 100%; height: 100%; }
+    #${SECTION_ID} .item.is-locked .lock-badge { display: inline-block; }
     #${SECTION_ID} .item.is-locked .toggle-switch { opacity: 0.5; cursor: not-allowed; }
     #${SECTION_ID} input[type=checkbox].toggle-button { height: 0; width: 0; visibility: hidden; position: absolute; }
     #${SECTION_ID} .toggle-switch {
@@ -80,6 +91,12 @@
     return e;
   }
 
+  // SVG の文字列から、要素を作る（innerHTML を使わない）
+  function svgElement(markup) {
+    const doc = new DOMParser().parseFromString(markup, "image/svg+xml");
+    return document.importNode(doc.documentElement, true);
+  }
+
   async function loadMap() {
     try {
       const got = await api.storage.local.get(SETTINGS_KEY);
@@ -87,20 +104,6 @@
     } catch (_) {
       return {};
     }
-  }
-
-  async function loadMembership() {
-    try {
-      const got = await api.storage.local.get(MEMBERSHIP_KEY);
-      return (got[MEMBERSHIP_KEY] && got[MEMBERSHIP_KEY].type) || null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  // 一般会員が、解除（OFFに）しようとしたときのポップアップ（ブラウザ標準の alert）
-  function warnLocked(row) {
-    alert(`「${row.label}」を解除（OFFに）できるのは、ニコニコプレミアム会員の方のみです。\n一般会員の方は、この時報を解除できません。`);
   }
 
   function buildSection() {
@@ -114,20 +117,24 @@
         el("span", { class: "toggle-status off-label" }, "OFF")
       );
       const labelText = el("span", { class: "label" }, row.label);
-      if (row.premiumOnly) labelText.append(el("span", { class: "lock-note" }, "プレミアム会員のみ解除可"));
+      if (row.premiumOnly) {
+        const badge = el("span", { class: "lock-badge", role: "img", "aria-label": "ニコニコプレミアム会員のみ解除可" });
+        badge.append(svgElement(PREMIUM_BADGE));
+        labelText.append(badge);
+      }
       const item = el("p", { class: "item" }, labelText, el("span", { class: "status" }, input, sw));
 
       // 一般会員のとき、スイッチを押すと（＝解除しようとすると）、ポップアップを出して、操作は取り消す
       sw.addEventListener("click", (ev) => {
         if (isLocked(row)) {
           ev.preventDefault();
-          warnLocked(row);
+          alert(LOCK_MESSAGE);
         }
       });
       input.addEventListener("change", async () => {
         if (isLocked(row)) {            // 念のため（通常は、上の click で止まる）
           input.checked = true;
-          warnLocked(row);
+          alert(LOCK_MESSAGE);
           return;
         }
         const next = await loadMap();   // 他のタブでの変更を壊さないよう、読み直してから更新
@@ -148,12 +155,6 @@
       { class: "item note" },
       "拡張機能「時報 Lite」の設定です。このブラウザの視聴ページにのみ反映され、視聴ページの再読み込みは不要です。"
     );
-    lockExplain = el(
-      "p",
-      { class: "item note" },
-      "一般会員の方は、0時とイベントの時報を解除できません（ニコニコプレミアム会員の方のみ、解除できます）。"
-    );
-    lockExplain.style.display = "none";
     const mobileWarn = IS_MOBILE
       ? [el("p", { class: "item note warn" },
           "⚠ モバイル版ブラウザでの利用は非推奨です。時報が鳴らない、表示が崩れるなどの問題が起こる場合があります。")]
@@ -163,19 +164,16 @@
       { id: SECTION_ID, class: "docs" },
       el("style", {}, CSS),
       el("header", { class: "docs-header" }, el("h1", { class: "docs-header__title" }, "時報の表示設定")),
-      el("div", { class: "docs-body" }, ...rows, note, lockExplain, ...mobileWarn)
+      el("div", { class: "docs-body" }, ...rows, note, ...mobileWarn)
     );
   }
 
-  // 保存されている設定と会員種別を、画面に反映する
+  // 保存されている設定と、このページの会員種別を、画面に反映する
   function applyState() {
     for (const { row, input, item } of rowEls) {
       const locked = isLocked(row);
       item.classList.toggle("is-locked", locked);
-      input.checked = locked ? true : valueOf(map, row.key);
-    }
-    if (lockExplain) {
-      lockExplain.style.display = membership === "normal" && ROWS.some((r) => r.premiumOnly) ? "" : "none";
+      input.checked = locked ? true : valueOf(map, row.key); // 一般会員の、解除できない項目は、常にON表示（保存された値は、書き換えない）
     }
   }
 
@@ -186,31 +184,7 @@
     const t = (e.textContent || "").trim();
     if (t.includes("プレミアム")) return "premium";
     if (t.includes("一般")) return "normal";
-    return null; // 見慣れない表示のときは、判別しない（保存済みの値を変えない）
-  }
-
-  async function updateMembership(type) {
-    if (type !== membership) {
-      membership = type;
-      try {
-        await api.storage.local.set({ [MEMBERSHIP_KEY]: { type, checkedAt: Date.now() } });
-      } catch (e) {
-        console.warn("[時報Lite] 会員種別の保存に失敗", e);
-      }
-    }
-    if (type === "normal") {
-      // 一般会員では、解除できない項目のOFFが残っていたら、ONに戻す
-      const cur = await loadMap();
-      let changed = false;
-      for (const row of ROWS) {
-        if (row.premiumOnly && cur[row.key] === false) { cur[row.key] = true; changed = true; }
-      }
-      if (changed) {
-        map = cur;
-        try { await api.storage.local.set({ [SETTINGS_KEY]: cur }); } catch (_) {}
-      }
-    }
-    applyState();
+    return null; // 見慣れない表示のときは、判別しない（制限をかけない）
   }
 
   // 会員状態の表示が出るまで、最大10秒だけ待つ
@@ -218,7 +192,7 @@
     const t0 = Date.now();
     const tick = () => {
       const type = readMembership();
-      if (type) { updateMembership(type); return; }
+      if (type) { membership = type; applyState(); return; }
       if (Date.now() - t0 < 10000) setTimeout(tick, 500);
     };
     tick();
@@ -234,29 +208,24 @@
     mounting = true;
     try {
       map = await loadMap();
-      membership = await loadMembership();
+      membership = readMembership(); // すでに表示されていれば、すぐに反映する（ちらつきを避ける）
       const section = buildSection();
       column.insertBefore(section, anchor || column.firstChild);
       mounted = true;
       applyState();
-      watchMembership();
+      if (!membership) watchMembership();
     } finally {
       mounting = false;
     }
     return mounted;
   }
 
-  // 他のタブで変更されたときに、表示を追従させる
+  // 他のタブでON/OFFが変更されたときに、表示を追従させる
   api.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local") return;
-    let touched = false;
-    if (changes[SETTINGS_KEY]) { map = changes[SETTINGS_KEY].newValue || {}; touched = true; }
-    if (changes[MEMBERSHIP_KEY]) {
-      const v = changes[MEMBERSHIP_KEY].newValue;
-      membership = (v && v.type) || null;
-      touched = true;
+    if (area === "local" && changes[SETTINGS_KEY]) {
+      map = changes[SETTINGS_KEY].newValue || {};
+      applyState();
     }
-    if (touched) applyState();
   });
 
   // ページの描画が遅れても差し込めるよう、見つかるまで最大10秒だけ待つ

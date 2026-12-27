@@ -49,4 +49,10 @@ async function warnIfMobile() {
     console.warn("[時報Lite] モバイル警告の表示に失敗", e);
   }
 }
-api.runtime.onInstalled.addListener(() => { warnIfMobile(); });
+// 0.8.0 は、会員種別を保存していた（コンテナタブで別のアカウントに効いてしまうため、0.9.0 で保存をやめた）。更新時に、その記録を削除する
+function removeOldMembership() {
+  try {
+    api.storage.local.remove("jihouMembership").catch(() => {});
+  } catch (_) {}
+}
+api.runtime.onInstalled.addListener(() => { removeOldMembership(); warnIfMobile(); });
