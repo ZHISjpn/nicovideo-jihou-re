@@ -8,11 +8,17 @@
 //   会員種別は、このページの「会員状態」の表示（.membership--type）から判別する。
 //   保存はしない（Firefox のコンテナタブでは、コンテナごとに別のアカウントでログインでき、
 //   拡張機能のストレージは全コンテナで共通なため、保存すると、別のアカウントに効いてしまう）。
+//
+// ON/OFFの設定は、このページに表示されている「ユーザーID」ごとに保存する（キー: jihouEnabled.<ユーザーID>）。
+//   同じ理由で、アカウントを区別せずに保存すると、コンテナをまたいで、設定が混ざってしまうため。
+//   0.9.0 以前の設定（キー: jihouEnabled。全アカウント共通）は、ユーザー別の設定がまだ無いアカウントの初期値として引き継ぐ。
 (() => {
   "use strict";
 
   const api = typeof browser !== "undefined" ? browser : chrome;
-  const SETTINGS_KEY = "jihouEnabled"; // content.js と共通。{ "0000": true, "0200": false, "events": true }
+  const SETTINGS_KEY = "jihouEnabled"; // content.js と共通。旧: 全アカウント共通の設定 { "0000": true, "0200": false, "events": true }
+  const userSettingsKey = (id) => `${SETTINGS_KEY}.${id}`; // ユーザーIDごとの設定
+  const isSettingsKey = (k) => k === SETTINGS_KEY || k.startsWith(SETTINGS_KEY + ".");
   const SECTION_ID = "jihou-lite-settings";
   const SCHEDULE = globalThis.JIHOU_SCHEDULE || [];
   const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent); // モバイル版は非推奨である旨を表示する
@@ -42,7 +48,8 @@
   const DEFAULT_OFF = new Set(["zenza"]);
   const valueOf = (m, key) => (DEFAULT_OFF.has(key) ? m[key] === true : m[key] !== false);
 
-  let map = {};          // 保存されているON/OFF
+  let map = {};          // このアカウントのON/OFF
+  let userId = null;     // このページのユーザーID（数字の文字列。読み取れないときは null）
   let membership = null; // このページの会員種別。"premium" | "normal" | null（読み取れない。そのときは、制限をかけない）
   let mounted = false;
   let mounting = false;
@@ -97,10 +104,14 @@
     return document.importNode(doc.documentElement, true);
   }
 
+  // 設定を保存するキー。ユーザーIDを読み取れないときは、共通のキーを使う
+  const settingsKey = () => (userId ? userSettingsKey(userId) : SETTINGS_KEY);
+
+  // このアカウントの設定。ユーザー別の設定がまだ無ければ、共通の設定（0.9.0 以前のもの）を初期値にする
   async function loadMap() {
     try {
-      const got = await api.storage.local.get(SETTINGS_KEY);
-      return got[SETTINGS_KEY] || {};
+      const got = await api.storage.local.get([settingsKey(), SETTINGS_KEY]);
+      return got[settingsKey()] || got[SETTINGS_KEY] || {};
     } catch (_) {
       return {};
     }
@@ -140,7 +151,7 @@
         const next = await loadMap();   // 他のタブでの変更を壊さないよう、読み直してから更新
         next[row.key] = input.checked;
         try {
-          await api.storage.local.set({ [SETTINGS_KEY]: next });
+          await api.storage.local.set({ [settingsKey()]: next });
         } catch (e) {
           console.warn("[時報Lite] 設定の保存に失敗", e);
           input.checked = !input.checked;
@@ -187,13 +198,25 @@
     return null; // 見慣れない表示のときは、判別しない（制限をかけない）
   }
 
-  // 会員状態の表示が出るまで、最大10秒だけ待つ
-  function watchMembership() {
+  // このページに表示されている「ユーザーID」を読み取る（<p class="item profile-id"><span class="label">ID</span>123…</p>）
+  function readAccountId() {
+    const e = document.querySelector(".profile-id");
+    if (!e) return null;
+    const m = (e.textContent || "").replace(/ID/gi, "").match(/\d+/);
+    return m ? m[0] : null;
+  }
+
+  // 会員状態とユーザーIDの表示が出るまで、最大10秒だけ待つ
+  function watchPage() {
     const t0 = Date.now();
-    const tick = () => {
+    const tick = async () => {
+      let changed = false;
       const type = readMembership();
-      if (type) { membership = type; applyState(); return; }
-      if (Date.now() - t0 < 10000) setTimeout(tick, 500);
+      if (type && type !== membership) { membership = type; changed = true; }
+      const id = readAccountId();
+      if (id && id !== userId) { userId = id; map = await loadMap(); changed = true; }
+      if (changed) applyState();
+      if ((!membership || !userId) && Date.now() - t0 < 10000) setTimeout(tick, 500);
     };
     tick();
   }
@@ -207,13 +230,14 @@
     if (!column) return false;
     mounting = true;
     try {
+      userId = readAccountId();       // すでに表示されていれば、すぐに反映する（ちらつきを避ける）
+      membership = readMembership();
       map = await loadMap();
-      membership = readMembership(); // すでに表示されていれば、すぐに反映する（ちらつきを避ける）
       const section = buildSection();
       column.insertBefore(section, anchor || column.firstChild);
       mounted = true;
       applyState();
-      if (!membership) watchMembership();
+      if (!membership || !userId) watchPage();
     } finally {
       mounting = false;
     }
@@ -221,11 +245,10 @@
   }
 
   // 他のタブでON/OFFが変更されたときに、表示を追従させる
-  api.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes[SETTINGS_KEY]) {
-      map = changes[SETTINGS_KEY].newValue || {};
-      applyState();
-    }
+  api.storage.onChanged.addListener(async (changes, area) => {
+    if (area !== "local" || !Object.keys(changes).some(isSettingsKey)) return;
+    map = await loadMap(); // このアカウントの設定（または、引き継ぎ元の共通の設定）が変わったかもしれないので、読み直す
+    applyState();
   });
 
   // ページの描画が遅れても差し込めるよう、見つかるまで最大10秒だけ待つ

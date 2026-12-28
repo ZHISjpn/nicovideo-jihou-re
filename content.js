@@ -40,50 +40,79 @@
   // アカウントページ（account.js が出す設定パネル）で切り替える。storage.local に保存される。
   //   { "0000": true, "0200": false, "events": true }  … キーは schedule.js の id / "events"。未設定はON
   //
-  // 会員種別は、保存せず、このページ自身が持つ「ログイン中のユーザーの情報」から読む。
+  // 設定は、ログイン中の「ユーザーID」ごとに保存する（キー: jihouEnabled.<ユーザーID>）。
   //   Firefox のコンテナタブでは、コンテナごとに別のアカウントでログインできる。一方、拡張機能のストレージは
-  //   全コンテナで共通なので、会員種別を保存すると、別のアカウントの会員種別が、ほかのコンテナに効いてしまう。
+  //   全コンテナで共通なので、アカウントを区別せずに保存すると、設定が混ざってしまう。
+  //   0.9.0 以前の設定（キー: jihouEnabled。全アカウント共通）は、ユーザー別の設定がまだ無いアカウントの
+  //   初期値として引き継ぐ。ユーザーIDを読み取れないページ（ログインしていないページなど）でも、この共通の設定を使う。
+  //
+  // 会員種別とユーザーIDは、保存せず、このページ自身が持つ「ログイン中のユーザーの情報」から読む。
   // プレミアム会員だけがOFFにできる項目（schedule.js で premiumOnly: true の時報と、イベント時報）は、
   // このページの会員種別が「一般会員」と分かっている間は、保存されたOFFを無視して、常にONとして扱う
   // （保存された設定そのものは、書き換えない）。会員種別を読み取れないときは、保存された設定のとおりに動く。
   const SETTINGS_KEY = "jihouEnabled";
-  let enabledMap = {};
+  const userSettingsKey = (id) => `${SETTINGS_KEY}.${id}`;
+  const isSettingsKey = (k) => k === SETTINGS_KEY || k.startsWith(SETTINGS_KEY + ".");
+  let allSettings = {}; // storage にある、jihouEnabled で始まるキーの値だけ
   let settingsLoaded = false;
 
-  // ページに埋め込まれたデータ（<meta name="server-response">）から、会員種別を読む。
-  //   data.response.viewer.isPremium … 視聴ページ。ログイン中のユーザーがプレミアム会員か
-  //   data.googleTagManager.user.member_status … ログイン中のユーザーの会員状態
-  // 戻り値: "premium" | "normal" | null（読み取れない・ログインしていない）
-  let membershipCache = { at: 0, type: null };
-  function readMembership() {
+  // ページに埋め込まれたデータ（<meta name="server-response">）から、ログイン中のユーザーの情報を読む。
+  //   data.response.viewer          … 視聴ページ。id と、プレミアム会員か（isPremium）
+  //   data.googleTagManager.user    … ログイン状態（login_status）、会員状態（member_status）、user_id
+  // 戻り値: { id: "123…" | null, type: "premium" | "normal" | null }（読み取れないものは null）
+  let viewerCache = { at: 0, id: null, type: null };
+  function readViewer() {
     const now = Date.now();
-    if (now - membershipCache.at < 5000) return membershipCache.type;
-    let type = null;
+    if (now - viewerCache.at < 5000) return viewerCache;
+    let id = null, type = null;
     try {
       for (const m of document.querySelectorAll('meta[name="server-response"]')) {
         let d;
         try { d = JSON.parse(m.getAttribute("content")); } catch (_) { continue; }
         const data = d && d.data;
         const viewer = data && data.response && data.response.viewer;
-        if (viewer && typeof viewer.isPremium === "boolean") { type = viewer.isPremium ? "premium" : "normal"; break; }
         const u = data && data.googleTagManager && data.googleTagManager.user;
-        if (u && u.login_status === "login" && u.member_status) { type = u.member_status === "premium" ? "premium" : "normal"; break; }
+        if (viewer && typeof viewer.isPremium === "boolean") {
+          type = viewer.isPremium ? "premium" : "normal";
+          if (viewer.id != null) id = String(viewer.id);
+        } else if (u && u.login_status === "login" && u.member_status) {
+          type = u.member_status === "premium" ? "premium" : "normal";
+        }
+        if (!id && u && u.login_status === "login" && u.user_id) id = String(u.user_id);
+        if (type && id) break;
       }
     } catch (_) { /* 読み取れなかったときは、前回の値を保つ */ }
-    membershipCache = { at: now, type: type || membershipCache.type };
-    return membershipCache.type;
+    if (id && !/^\d+$/.test(id)) id = null;
+    viewerCache = { at: now, id: id || viewerCache.id, type: type || viewerCache.type };
+    return viewerCache;
   }
+  const readMembership = () => readViewer().type;
+  const maskId = (id) => (id ? id.slice(0, 2) + "…" + id.slice(-2) : null); // 診断の表示用（全桁は出さない）
+
+  // いまのページのユーザーの設定。ユーザー別の設定が無ければ、共通の設定（旧版の引き継ぎ）を使う
+  const currentMap = () => {
+    const { id } = readViewer();
+    return (id && allSettings[userSettingsKey(id)]) || allSettings[SETTINGS_KEY] || {};
+  };
 
   const isPremiumOnly = (key) =>
     key === "events" || (globalThis.JIHOU_SCHEDULE || []).some((r) => r.id === key && r.premiumOnly === true);
-  const isEnabled = (key) => (isPremiumOnly(key) && readMembership() === "normal") || enabledMap[key] !== false;
-  api.storage.local.get(SETTINGS_KEY)
-    .then((got) => { enabledMap = got[SETTINGS_KEY] || {}; })
+  const isEnabled = (key) => (isPremiumOnly(key) && readMembership() === "normal") || currentMap()[key] !== false;
+  api.storage.local.get(null)
+    .then((got) => {
+      for (const [k, v] of Object.entries(got)) if (isSettingsKey(k)) allSettings[k] = v;
+    })
     .catch(() => {})
     .then(() => { settingsLoaded = true; });
   api.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes[SETTINGS_KEY]) enabledMap = changes[SETTINGS_KEY].newValue || {};
+    if (area !== "local") return;
+    for (const [k, c] of Object.entries(changes)) {
+      if (!isSettingsKey(k)) continue;
+      if (c.newValue === undefined) delete allSettings[k];
+      else allSettings[k] = c.newValue;
+    }
   });
+
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // ---------- イベント定義の読み込み ----------
@@ -201,7 +230,7 @@
   }
   // 時報の対象（video＝停止・再開する本物の動画 / box＝位置の基準 / overlay＝動画の上端に重ねる）
   function pickTarget() {
-    if (enabledMap.zenza === true) {
+    if (currentMap().zenza === true) {
       const z = findZenza();
       if (z) return z;
     }
@@ -391,7 +420,8 @@
     const dlg = document.getElementById("zenzaVideoPlayerDialog");
     const z = findZenza();
     console.log("[時報Lite] ZenzaWatch診断", {
-      設定ON: enabledMap.zenza === true,
+      設定ON: currentMap().zenza === true,
+      ユーザーID: maskId(readViewer().id),
       会員種別: readMembership(),
       ダイアログあり: !!dlg,
       開いている: !!(dlg && dlg.classList.contains("is-open")),
@@ -403,11 +433,13 @@
   });
   //   document.dispatchEvent(new Event("jihou:member"))  … 会員種別の判別結果（このページから読んだ値）を出力
   document.addEventListener("jihou:member", () => {
-    membershipCache = { at: 0, type: null };
+    viewerCache = { at: 0, id: null, type: null };
     console.log("[時報Lite] 会員種別の診断", {
       会員種別: readMembership(),
       埋め込みデータ数: document.querySelectorAll('meta[name="server-response"]').length,
-      保存されているON_OFF: JSON.stringify(enabledMap),
+      ユーザーID: maskId(readViewer().id),
+      このユーザーの設定: JSON.stringify(currentMap()),
+      設定のキー: Object.keys(allSettings).map((k) => k.replace(/(\.\d{2})\d+(\d{2})$/, "$1…$2")).join(", "),
     });
   });
   document.addEventListener("jihou:0", () => {
